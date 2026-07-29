@@ -115,9 +115,9 @@ $$
 \mathbf{x}_{k|k} = \mathbf{x}_{k|k-1} + K(\mathbf{z}-H\mathbf{x}_{k|k-1})
 $$
 
-The difference $\mathbf{z}-H\mathbf{x}_{k|k-1}$ is the disagreement between the
-measured vehicle position and the predicted position. The Kalman gain $K$
-decides how strongly the measurement should correct the estimate.
+The difference between the measured vehicle position and the predicted position
+is the innovation. The Kalman gain $K$ decides how strongly the measurement
+should correct the estimate.
 
 This allows the drone to **coast** through short detector gaps while smoothing
 noisy measurements.
@@ -190,14 +190,18 @@ Four propeller speeds
 The position controller uses PID feedback:
 
 $$
-u(t) = K_p e(t) + K_i\int e(t)\,dt + K_d\frac{de(t)}{dt}
+u(t) = K_p e(t) + K_i \int e(t) \; dt + K_d \frac{de(t)}{dt}
 $$
 
-where the position error is $\mathbf{e} = \mathbf{x}_{goal} - \mathbf{x}_{drone}$.
+where the position error is
 
-* **$P$:** Reacts to the current tracking error.
-* **$I$:** Corrects persistent steady-state error.
-* **$D$:** Dampens rapid changes and oscillation.
+$$
+\mathbf{e} = \mathbf{x}_{goal} - \mathbf{x}_{drone}
+$$
+
+* **$P$** reacts to the current tracking error.
+* **$I$** corrects persistent steady-state error.
+* **$D$** dampens rapid changes and oscillation.
 
 The estimated vehicle velocity is also added as a feed-forward term, reducing
 the steady lag that occurs when following a continuously moving target.
@@ -220,38 +224,77 @@ motors without an independent validation step.
 
 ---
 
+## Reproducibility
+
+**The system is not deterministic, and the measured spread is reported here
+rather than hidden.**
+
+The controller is closed-loop: detections steer the drone, and the drone's
+position determines what the detector sees next. A single detection gained or
+lost early in a run changes the trajectory, which changes the viewing angle,
+which changes every detection afterwards. Small numerical differences therefore
+do not stay small.
+
+Two runs at identical settings (`DETECT_CONF = 0.01`, everything else
+unchanged):
+
+| Metric | Run A | Run B |
+|---|---:|---:|
+| Median Kalman position error | 1.70 m | 1.70 m |
+| Longest gap without an accepted measurement | 15.6 s | 16.0 s |
+| Position error at end of that gap | 42.5 m | 44.7 m |
+| Median YOLO inference time | 49 ms | 50 ms |
+| Boxes offered by the detector | 1332 | 1154 |
+| Gate precision | 100% | 100% |
+| Gate recall | 99.0% | 99.0% |
+
+Headline tracking metrics vary by roughly 3-5% between runs. Gating metrics do
+not vary at all. The qualitative conclusions below reproduce; the exact figures
+should be read as samples, not constants.
+
+Single-number results in this README come from one run each and are labelled
+with their sample size. A proper campaign would use at least three runs per
+configuration and report the range.
+
+---
+
 ## Quantitative Evaluation
 
-The system was evaluated during an **83.64-second Webots simulation** in which
-the target vehicle travelled around a circular path at approximately
-**3.5 m/s**.
+Each run is an 79-84 second Webots simulation in which the target vehicle
+travels a circular path at approximately 3.5 m/s.
 
 ```text
 Detector:              YOLOv8n
-Detector confidence:   0.06
 Detector frequency:    once every 4 simulation steps
 Kalman model:          linear constant velocity
 Target classes:        car and truck
+Camera:                400 x 240
 ```
 
-### Results
+| Metric | `DETECT_CONF` 0.06 (n=1) | `DETECT_CONF` 0.01 (n=2) |
+|---|---:|---:|
+| Median Kalman position error | 1.73 m | 1.70 m |
+| 95th-percentile Kalman error | — | 28.5 m |
+| Median raw measurement error | 1.65 m | 1.65 m |
+| Gate precision | 100% | 100% |
+| Gate recall | 99.0% | 99.0% |
+| False acceptance rate | 0% | 0% |
+| Median YOLO inference time | 51.7 ms | 49-50 ms |
+| Longest gap without a measurement | 20.7 s | 15.6-16.0 s |
+| Median horizontal station-keeping error | 19.8 m | 17.9 m |
+| Median height-offset error | 27.0 m | 25.8 m |
 
-| Metric | Result |
-|---|---:|
-| Median Kalman position error | **1.73 m** |
-| Median raw measurement error | **1.65 m** |
-| Gate precision | **100%** |
-| Gate recall | **99.0%** |
-| False acceptance rate | **0%** |
-| Median YOLO inference time | **51.7 ms** |
-| Longest period without an accepted measurement | **20.7 s** |
-| Median horizontal station-keeping error | **19.8 m** |
-| Median height-offset error | **27.0 m** |
+The two configurations are **not** a controlled comparison: one run against two
+is not enough to attribute the difference to the threshold rather than to
+run-to-run variation, which the section above shows is of a similar size.
 
 ### Gating Performance
 
 The detector produced low-confidence false candidates, but the prediction-based
-gate prevented them from changing the tracked target:
+gate prevented them from changing the tracked target. Counted directly from
+`detections.csv` for one run: of 1154 boxes offered, 1111 were on the true
+vehicle and 43 were not. The gate accepted 1100 of the 1111 and **none** of the
+43.
 
 * **100% gate precision:** every accepted detection was on the true vehicle.
 * **99.0% gate recall:** almost every true vehicle detection offered by YOLO
@@ -261,6 +304,12 @@ gate prevented them from changing the tracked target:
 Gating protected the Kalman estimate without being responsible for the final
 tracking loss.
 
+A note on the confidence-threshold plot in `results/additional_plots/`: it shows
+the split that best separates true detections from junk, and that split is
+unstable across runs (0.07 in one, 0.29 in another). The reason is the sample —
+the separation is being fitted to roughly 40-60 negative examples. The plot is
+retained to document how `DETECT_CONF` was chosen, not as a result.
+
 ---
 
 ## Failure Analysis: Overhead Viewing Angle
@@ -269,17 +318,22 @@ The vehicle remained visible in the camera during the main failure period, but
 YOLO detection performance decreased sharply as the drone's viewing angle became
 more overhead.
 
-Measured detector recall by viewing angle:
+Detector recall by viewing angle, for the two repeated runs, with the number of
+simulation steps in each bin:
 
-| Viewing angle below horizontal | Vehicle detection rate |
-|---:|---:|
-| 10-20° | **37%** |
-| 20-30° | **69%** |
-| 30-40° | **86%** |
-| 40-50° | **64%** |
-| 50-60° | **21%** |
-| 60-70° | **18%** |
-| 70-80° | **7%** |
+| Viewing angle below horizontal | Run A | Run B |
+|---:|---:|---:|
+| 10-20° | 65% (n=17) | 38% (n=24) |
+| 20-30° | 77% (n=622) | 68% (n=615) |
+| 30-40° | 85% (n=233) | 86% (n=240) |
+| 40-50° | 92% (n=135) | 95% (n=138) |
+| 50-60° | 52% (n=143) | 26% (n=303) |
+| 60-70° | 17% (n=853) | 18% (n=632) |
+| 70-80° | 12% (n=263) | 7% (n=263) |
+
+Recall peaks between 30 and 50 degrees and collapses above 50 degrees. The
+well-populated bins agree closely between runs; the 10-20° bin has fewer than
+25 samples and should not be read as a measurement.
 
 The drone failed to maintain the requested eight-metre height offset and
 gradually climbed to more than 50 metres above the vehicle. This produced the
@@ -294,18 +348,19 @@ Vehicle appearance differs from YOLO's strongest training views
         ↓
 YOLO offers fewer true vehicle detections
         ↓
-No accepted measurements for 20.7 seconds
+No accepted measurements for 16-21 seconds
         ↓
 Kalman filter continues using constant velocity
         ↓
 Vehicle follows a curved path while the estimate travels approximately straight
         ↓
-Position error grows from approximately 1.5 m to 70.3 m
+Position error grows from about 1.5 m to 42-70 m
 ```
 
 The results show that:
 
-* Gating was not the cause of the loss.
+* Gating was not the cause of the loss. It accepted no false detection in any
+  run.
 * The Kalman estimate remained accurate while receiving measurements.
 * YOLO recall fell strongly at steep viewing angles.
 * The constant-velocity assumption broke down only after a prolonged
@@ -325,16 +380,18 @@ autonomous system.
 
 ![Kalman position error](results/main_plots/eval_flight_log_9_error.png)
 
-The estimate remains within approximately 1-2 metres while measurements are
-available. During the final 20.7-second measurement gap, the estimate diverges
-because the vehicle continues around a curved path.
+The estimate stays within roughly 1-2 metres while measurements arrive. During
+the final gap the estimate diverges, because the vehicle continues around a
+curved path while a constant-velocity model travels straight. The vertical axis
+is logarithmic so that both the sub-metre working range and the final
+divergence are readable on one plot.
 
 ### 2. YOLO Recall Against Viewing Angle
 
 ![Detector recall against viewing angle](results/main_plots/eval_flight_log_6_recall_by_angle.png)
 
-Detection performance is strongest around 30-40 degrees and falls sharply once
-the view becomes increasingly overhead.
+Detection performance peaks between 30 and 50 degrees and falls sharply once
+the view becomes overhead.
 
 ### 3. Detector and Gate Events During Failure
 
@@ -342,19 +399,22 @@ the view becomes increasingly overhead.
 
 The gate accepts nearly every true vehicle detection offered during the 55-70
 second interval. The final loss begins when YOLO stops offering detections,
-rather than when the gate rejects them.
+rather than when the gate rejects them. This is the evidence that separates a
+perception failure from an association failure.
 
 ### 4. Following Distance and Height
 
 ![Station keeping performance](results/main_plots/eval_flight_log_2_station.png)
 
-The station-keeping plot exposes the control error that caused the drone to
-climb above its requested height and move outside the detector's reliable
-viewing-angle range.
+Height above the vehicle climbs steadily past the requested 8 m to more than
+50 m. This is the control error that drove the viewing angle out of the
+detector's reliable range, and it is the upstream cause of everything in the
+failure chain above.
 
-Trajectory, confidence-threshold, confidence-versus-angle, centring, and
+Trajectory, confidence-versus-angle, confidence-threshold, centring, and
 runtime-cost plots are in `results/additional_plots/`. Median YOLO inference
-cost was 51.7 ms per detection step.
+cost was about 50 ms per detection step, and the simulation ran at roughly
+0.25x real time.
 
 ---
 
@@ -404,6 +464,22 @@ the flight controller.
 
 ---
 
+## Known Limitations
+
+* **Altitude hold is the main defect.** The drone climbs steadily instead of
+  holding the requested 8 m offset, which is what eventually breaks perception.
+* **The motion model is constant-velocity.** The target drives a circle, so the
+  model is wrong by construction and only survives because measurements arrive
+  often enough to correct it. A CTRV model with an extended or unscented filter
+  would coast through gaps far better.
+* **Results vary between runs**, as documented above. Figures quoted from a
+  single run should be treated accordingly.
+* **The detector is stock COCO YOLOv8n**, never fine-tuned on overhead views of
+  this vehicle. The supervisor already knows the true vehicle position, so
+  auto-labelled training frames are available at no cost.
+
+---
+
 ## Technical Skills Demonstrated
 
 * Closed-loop autonomous system design.
@@ -418,4 +494,6 @@ the flight controller.
 * Safety and command validation.
 * Unit testing of control and estimation components.
 * Telemetry design and quantitative failure analysis.
+* Experiment design, reproducibility measurement, and honest reporting of
+  variance.
 * Performance profiling and experiment-driven debugging.
