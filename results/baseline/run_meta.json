@@ -1,0 +1,10 @@
+{
+  "run": "baseline",
+  "arm": "gate_on",
+  "commit": "<git rev-parse --short HEAD>",
+  "use_gate": true,
+  "constants": { "DETECT_CONF": 0.06, "DETECT_IMGSZ": 640,
+                 "DETECT_EVERY": 4, "GATE_MIN_PX": 40.0,
+                 "JUMP_LIMIT_M": 10.0, "FOLLOW_BACK_M": 12,
+                 "FOLLOW_UP_M": 8, "LIFT_GAIN": 3.0 }
+}
