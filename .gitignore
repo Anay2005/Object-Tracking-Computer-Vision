@@ -1,0 +1,28 @@
+# Model weights. yolov8n.pt is about 6 MB and ultralytics downloads it
+# on first use, so committing it costs every clone for no benefit.
+*.pt
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# Fresh evaluation output. evaluate.py writes PNGs into the working
+# directory, and the published figures already live under results/.
+# Without this rule every re-run leaves untracked images at the root.
+/*.png
+/eval_summary.csv
+
+# Fresh logs. The published run is committed under results/raw/; a new
+# simulation overwrites these in the controller directory, and they are
+# large and uninteresting until a run is worth keeping.
+/flight_log.csv
+/detections.csv
+
+# Debug frames saved out of the controller
+frame.png
+frame_boxes.png
+
+# macOS
+.DS_Store
