@@ -1,4 +1,4 @@
-"""Turn flight logs into nine plots and one table.
+"""Turn flight logs into ten plots and one table.
 
 WHAT THIS IS FOR
     The controller cannot mark its own homework. It can say a measure
@@ -25,6 +25,7 @@ WHAT IT DRAWS
     8  confidence against viewing angle, which sags before 6 falls over
     9  how far the estimate was from the truth, against time, with the
        accepted measures marked and the final gap shaded
+    10 altitude, vertical speed, lift terms, and motor command against time
     plus a summary table across every log given, for comparing runs.
 
 WHY THE VIEWING ANGLE KEEPS APPEARING
@@ -71,7 +72,7 @@ except ImportError:
 # CONSTANT: what the drone was asked to do, so the plots can draw the
 # line it was aiming at rather than leaving the reader to guess.
 FOLLOW_BACK_M = 12.0
-FOLLOW_UP_M = 8.0
+FOLLOW_UP_M = 20.0
 # CONSTANT: the picture size, for turning a box centre into an offset
 # from the middle of the frame.
 FRAME_W, FRAME_H = 400, 240
@@ -93,11 +94,20 @@ WINDOW_FROM, WINDOW_TO = 55.0, 70.0
 # itself can resolve, so drawing it more precisely would be a fiction.
 FLOOR_M = 0.05
 
-WANTED = ("time_s", "state", "saw_it", "took", "conf", "detect_ms", "wall_s",
+# CONSTANTS copied from drone_tracker.py. They are used only to reconstruct
+# the lift calculation from the values already stored in flight_log.csv.
+BASE_LIFT = 71.0
+LIFT_OFFSET = 0.6
+LIFT_GAIN = 3.0
+LIFT_DAMP = 0.3
+
+WANTED = ("time_s", "dt_s", "state", "saw_it", "took", "conf",
+          "detect_ms", "wall_s",
           "me_x_m", "me_y_m", "me_z_m",
           "thing_x_m", "thing_y_m", "thing_z_m", "doubt_m",
           "raw_x_m", "raw_y_m", "raw_z_m",
           "true_x_m", "true_y_m", "true_z_m",
+          "goal_x_m", "goal_y_m", "goal_z_m", "mean_motor",
           "centre_u_px", "centre_v_px", "on_car")
 
 
@@ -638,6 +648,85 @@ def plot_error(d, out):
     plt.close(fig)
 
 
+
+def reconstructed_vertical_speed(d):
+    """Recreate Controller.guess_own_speed for the vertical axis."""
+    z = d["me_z_m"]
+    dt = d["dt_s"]
+    speed = np.full(len(z), np.nan)
+    if not len(z):
+        return speed
+
+    filtered = 0.0
+    speed[0] = filtered
+    for i in range(1, len(z)):
+        if (not np.isfinite(z[i]) or not np.isfinite(z[i - 1])
+                or not np.isfinite(dt[i]) or dt[i] <= 1e-6):
+            speed[i] = filtered
+            continue
+        raw = (z[i] - z[i - 1]) / dt[i]
+        filtered = 0.7 * filtered + 0.3 * raw
+        speed[i] = filtered
+    return speed
+
+
+def plot_lift_diagnosis(d, out):
+    """10. Show every quantity in the altitude and lift calculation."""
+    time_s = d["time_s"]
+    altitude = d["me_z_m"]
+    goal_altitude = d["goal_z_m"]
+    height_gap = goal_altitude - altitude
+    vertical_speed = reconstructed_vertical_speed(d)
+
+    height_term = LIFT_GAIN * np.clip(
+        height_gap + LIFT_OFFSET, -1.0, 1.0) ** 3
+    damping_term = -LIFT_DAMP * vertical_speed
+    lift_push = height_term + damping_term
+    controller_base = BASE_LIFT + lift_push
+    sent_mean = d["mean_motor"]
+
+    fig, axes = plt.subplots(5, 1, figsize=(12, 12), sharex=True)
+
+    axes[0].plot(time_s, altitude, label="drone altitude")
+    axes[0].plot(time_s, goal_altitude, "--", label="goal altitude")
+    axes[0].set_ylabel("altitude (m)")
+    axes[0].legend(loc="upper right", fontsize=9)
+    axes[0].grid(alpha=0.3)
+
+    axes[1].plot(time_s, height_gap)
+    axes[1].axhline(0.0, ls="--", color="0.4")
+    axes[1].set_ylabel("height gap (m)")
+    axes[1].grid(alpha=0.3)
+
+    axes[2].plot(time_s, vertical_speed)
+    axes[2].axhline(0.0, ls="--", color="0.4")
+    axes[2].set_ylabel("vertical speed\n(m/s)")
+    axes[2].grid(alpha=0.3)
+
+    axes[3].plot(time_s, height_term, label="height term")
+    axes[3].plot(time_s, damping_term, label="damping term")
+    axes[3].plot(time_s, lift_push, lw=1.8, label="net lift_push")
+    axes[3].axhline(0.0, ls="--", color="0.4")
+    axes[3].set_ylabel("lift change")
+    axes[3].legend(loc="upper right", ncol=3, fontsize=9)
+    axes[3].grid(alpha=0.3)
+
+    axes[4].plot(time_s, controller_base, label="BASE_LIFT + lift_push")
+    axes[4].plot(time_s, sent_mean, label="mean motor after safety")
+    axes[4].axhline(BASE_LIFT, ls="--", color="0.4",
+                    label=f"BASE_LIFT = {BASE_LIFT:.1f}")
+    axes[4].set_ylabel("motor speed")
+    axes[4].set_xlabel("simulation time (s)")
+    axes[4].legend(loc="upper right", ncol=3, fontsize=9)
+    axes[4].grid(alpha=0.3)
+
+    axes[0].set_title(
+        f"{d['_name']}  -  altitude and lift calculation through time")
+    fig.tight_layout()
+    fig.savefig(out, dpi=130)
+    plt.close(fig)
+
+
 def summarise(d, det=None):
     """One row of the table. Medians and 95th, not means.
     A mean over a run that ends in a crash says almost nothing. The 95th
@@ -743,7 +832,8 @@ def main():
         plot_window(d, det, f"{stem}_7_window.png")
         plot_conf_by_angle(d, det, f"{stem}_8_conf_by_angle.png")
         plot_error(d, f"{stem}_9_error.png")
-        print(f"{path}: wrote {stem}_1..9.png")
+        plot_lift_diagnosis(d, f"{stem}_10_lift_diagnosis.png")
+        print(f"{path}: wrote {stem}_1..10.png")
         if said:
             print(f"  DETECT_CONF: best split {said['best_j']:.2f} "
                   f"(keeps {100 * said['kept_at_j']:.0f}% of the car), "
