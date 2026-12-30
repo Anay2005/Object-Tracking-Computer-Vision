@@ -734,9 +734,13 @@ def main():
         plot_centring(d, f"{stem}_3_centring.png")
         plot_cost(d, f"{stem}_4_cost.png")
         # Every box offered, not just the one that survived the gate.
-        # Named beside the log if there is one, else the plain name the
-        # controller writes.
-        det = (load_detections(f"{d['_name']}_detections.csv")
+        # Looked for beside the log first, so the script works from any
+        # folder, then in the current folder.
+        beside = os.path.dirname(path)
+        det = (load_detections(os.path.join(beside,
+                                            f"{d['_name']}_detections.csv"))
+               or load_detections(os.path.join(beside, "detections.csv"))
+               or load_detections(f"{d['_name']}_detections.csv")
                or load_detections("detections.csv"))
         said = plot_conf(det, d["_name"], f"{stem}_5_confidence.png")
         plot_recall_by_angle(d, det, f"{stem}_6_recall_by_angle.png")
