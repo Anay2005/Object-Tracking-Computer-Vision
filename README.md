@@ -32,12 +32,13 @@ webots/
     car_mover.py            Supervisor that drives the target vehicle in a
                             circle, so the scenario is exactly repeatable
 results/
-    eval_summary.csv        Summary statistics for the published run
-    main_plots/             The four figures referenced below
-    additional_plots/       Trajectory, confidence, centring, and runtime plots
-    raw/
-        flight_log.csv.gz   One telemetry row per simulation step
-        detections.csv      Every YOLO box offered, before gating
+    baseline/
+        eval_summary.csv        Summary statistics for the published run
+        main_plots/             The four figures referenced below
+        additional_plots/       Trajectory, confidence, centring, and runtime plots
+        raw/
+            flight_log.csv.gz   One telemetry row per simulation step
+            detections.csv      Every YOLO box offered, before gating
 ```
 
 ---
@@ -304,7 +305,7 @@ vehicle and 43 were not. The gate accepted 1100 of the 1111 and **none** of the
 Gating protected the Kalman estimate without being responsible for the final
 tracking loss.
 
-A note on the confidence-threshold plot in `results/additional_plots/`: it shows
+A note on the confidence-threshold plot in `results/baseline/additional_plots/`: it shows
 the split that best separates true detections from junk, and that split is
 unstable across runs (0.07 in one, 0.29 in another). The reason is the sample —
 the separation is being fitted to roughly 40-60 negative examples. The plot is
@@ -318,18 +319,21 @@ The vehicle remained visible in the camera during the main failure period, but
 YOLO detection performance decreased sharply as the drone's viewing angle became
 more overhead.
 
-Detector recall by viewing angle, for the two repeated runs, with the number of
-simulation steps in each bin:
+**How often YOLO found the car at each camera angle (two repeated runs)**
 
-| Viewing angle below horizontal | Run A | Run B |
-|---:|---:|---:|
-| 10-20° | 65% (n=17) | 38% (n=24) |
-| 20-30° | 77% (n=622) | 68% (n=615) |
-| 30-40° | 85% (n=233) | 86% (n=240) |
-| 40-50° | 92% (n=135) | 95% (n=138) |
-| 50-60° | 52% (n=143) | 26% (n=303) |
-| 60-70° | 17% (n=853) | 18% (n=632) |
-| 70-80° | 12% (n=263) | 7% (n=263) |
+An angle of 0° means the camera looks straight ahead, and 90° means it looks
+straight down. The detector steps columns count the simulation steps in which YOLO
+ran at that angle, so a larger number makes the percentage more reliable.
+
+| Camera angle below horizontal | Run A: car found | Run A: detector steps | Run B: car found | Run B: detector steps |
+|:---:|---:|---:|---:|---:|
+| 10-20° | 65% | 17 | 38% | 24 |
+| 20-30° | 77% | 622 | 68% | 615 |
+| 30-40° | 85% | 233 | 86% | 240 |
+| 40-50° | 92% | 135 | 95% | 138 |
+| 50-60° | 52% | 143 | 26% | 303 |
+| 60-70° | 17% | 853 | 18% | 632 |
+| 70-80° | 12% | 263 | 7% | 263 |
 
 Recall peaks between 30 and 50 degrees and collapses above 50 degrees. The
 well-populated bins agree closely between runs; the 10-20° bin has fewer than
@@ -378,7 +382,7 @@ autonomous system.
 
 ### 1. Kalman Error During Detection Loss
 
-![Kalman position error](results/main_plots/eval_flight_log_9_error.png)
+![Kalman position error](results/baseline/main_plots/eval_flight_log_9_error.png)
 
 The estimate stays within roughly 1-2 metres while measurements arrive. During
 the final gap the estimate diverges, because the vehicle continues around a
@@ -388,14 +392,14 @@ divergence are readable on one plot.
 
 ### 2. YOLO Recall Against Viewing Angle
 
-![Detector recall against viewing angle](results/main_plots/eval_flight_log_6_recall_by_angle.png)
+![Detector recall against viewing angle](results/baseline/main_plots/eval_flight_log_6_recall_by_angle.png)
 
 Detection performance peaks between 30 and 50 degrees and falls sharply once
 the view becomes overhead.
 
 ### 3. Detector and Gate Events During Failure
 
-![Failure timeline](results/main_plots/eval_flight_log_7_window.png)
+![Failure timeline](results/baseline/main_plots/eval_flight_log_7_window.png)
 
 The gate accepts nearly every true vehicle detection offered during the 55-70
 second interval. The final loss begins when YOLO stops offering detections,
@@ -404,7 +408,7 @@ perception failure from an association failure.
 
 ### 4. Following Distance and Height
 
-![Station keeping performance](results/main_plots/eval_flight_log_2_station.png)
+![Station keeping performance](results/baseline/main_plots/eval_flight_log_2_station.png)
 
 Height above the vehicle climbs steadily past the requested 8 m to more than
 50 m. This is the control error that drove the viewing angle out of the
@@ -412,7 +416,7 @@ detector's reliable range, and it is the upstream cause of everything in the
 failure chain above.
 
 Trajectory, confidence-versus-angle, confidence-threshold, centring, and
-runtime-cost plots are in `results/additional_plots/`. Median YOLO inference
+runtime-cost plots are in `results/baseline/additional_plots/`. Median YOLO inference
 cost was about 50 ms per detection step, and the simulation ran at roughly
 0.25x real time.
 
@@ -445,7 +449,7 @@ PYTHONPATH=src python -m unittest discover -s tests
 ## Reproducing the Evaluation
 
 ```bash
-python evaluation/evaluate.py results/raw/flight_log.csv.gz
+python evaluation/evaluate.py results/baseline/raw/flight_log.csv.gz
 ```
 
 The evaluation script compares:
