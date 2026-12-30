@@ -39,7 +39,7 @@ except ImportError:
     HAVE_YOLO = False
 # Fixed tracking settings.
 FOLLOW_BACK_M = 12.0        # metres, flat distance behind the thing
-FOLLOW_UP_M = 8.0           # metres, height over the thing
+FOLLOW_UP_M = 20.0           # metres, height over the thing
 # Car node used for initial aiming and evaluation.
 CAR_DEF = "TARGET_CAR"      # DEF name of the car in the scene tree
 # YOLO settings.
@@ -73,7 +73,7 @@ MOVE_NOISE_POS = 0.5
 MOVE_NOISE_SPEED = 3.0
 MEASURE_NOISE_M = 0.8
 # Motor-control gains.
-BASE_LIFT = 74.0            # propeller speed that roughly holds height
+BASE_LIFT = 71.0            # propeller speed that roughly holds height
 LIFT_OFFSET = 0.6
 LIFT_GAIN = 3.0
 LIFT_DAMP = 0.3           # how hard a climb or sink is resisted

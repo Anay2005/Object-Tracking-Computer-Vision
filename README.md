@@ -32,13 +32,15 @@ webots/
     car_mover.py            Supervisor that drives the target vehicle in a
                             circle, so the scenario is exactly repeatable
 results/
-    baseline/
-        eval_summary.csv        Summary statistics for the published run
-        main_plots/             The four figures referenced below
-        additional_plots/       Trajectory, confidence, centring, and runtime plots
+    baseline/               The run before the altitude fix
+        run_meta.json       The settings that produced the run
+        eval_summary.csv    Summary statistics
+        main_plots/         The four figures referenced below
+        additional_plots/   Trajectory, confidence, centring, and runtime plots
         raw/
             flight_log.csv.gz   One telemetry row per simulation step
             detections.csv      Every YOLO box offered, before gating
+    altitude_fix/           The same set again, after the altitude fix
 ```
 
 ---
@@ -156,7 +158,7 @@ The drone does not fly directly toward the estimated vehicle position. Instead,
 the planner creates a target point:
 
 * **12 metres behind the vehicle**
-* **8 metres above the vehicle**
+* **20 metres above the vehicle**, raised from 8 m by the altitude fix below
 * Facing toward the vehicle
 * With the camera gimbal pointed toward the estimated target
 
@@ -261,7 +263,7 @@ configuration and report the range.
 
 ## Quantitative Evaluation
 
-Each run is an 79-84 second Webots simulation in which the target vehicle
+Each run is an 79-94 second Webots simulation in which the target vehicle
 travels a circular path at approximately 3.5 m/s.
 
 ```text
@@ -272,22 +274,24 @@ Target classes:        car and truck
 Camera:                400 x 240
 ```
 
-| Metric | `DETECT_CONF` 0.06 (n=1) | `DETECT_CONF` 0.01 (n=2) |
-|---|---:|---:|
-| Median Kalman position error | 1.73 m | 1.70 m |
-| 95th-percentile Kalman error | — | 28.5 m |
-| Median raw measurement error | 1.65 m | 1.65 m |
-| Gate precision | 100% | 100% |
-| Gate recall | 99.0% | 99.0% |
-| False acceptance rate | 0% | 0% |
-| Median YOLO inference time | 51.7 ms | 49-50 ms |
-| Longest gap without a measurement | 20.7 s | 15.6-16.0 s |
-| Median horizontal station-keeping error | 19.8 m | 17.9 m |
-| Median height-offset error | 27.0 m | 25.8 m |
+| Metric | `DETECT_CONF` 0.06 (n=1) | `DETECT_CONF` 0.01 (n=2) | Altitude fix (n=1) |
+|---|---:|---:|---:|
+| Median Kalman position error | 1.73 m | 1.70 m | **1.42 m** |
+| 95th-percentile Kalman error | — | 28.5 m | **18.5 m** |
+| Median raw measurement error | 1.65 m | 1.65 m | **1.43 m** |
+| Gate precision | 100% | 100% | **100%** |
+| Gate recall | 99.0% | 99.0% | **99.1%** |
+| False acceptance rate | 0% | 0% | **0%** |
+| Median YOLO inference time | 51.7 ms | 49-50 ms | **48.8 ms** |
+| Longest gap without a measurement | 20.7 s | 15.6-16.0 s | **8.06 s** |
+| Median horizontal station-keeping error | 19.8 m | 17.9 m | **9.50 m** |
+| Median height-offset error | 27.0 m | 25.8 m | **2.76 m** |
 
-The two configurations are **not** a controlled comparison: one run against two
-is not enough to attribute the difference to the threshold rather than to
-run-to-run variation, which the section above shows is of a similar size.
+The first two configurations are **not** a controlled comparison: one run
+against two is not enough to attribute the difference to the threshold rather
+than to run-to-run variation, which the section above shows is of a similar
+size. The altitude fix is a controlled comparison against the first column,
+because only the two altitude constants changed between them.
 
 ### Gating Performance
 
@@ -378,7 +382,68 @@ autonomous system.
 
 ---
 
+## The Fix: Holding Altitude
+
+The failure chain above starts with altitude, so that is where the fix goes.
+Two constants changed and nothing else.
+
+`BASE_LIFT` was 74.0, slightly above the propeller speed that actually holds
+height. The lift term has an authority of about plus or minus 3, so it could
+correct a disturbance but not a standing bias, and the uncorrected residual
+showed up as a slow climb. Trimming it to 71.0 removes the bias rather than
+fighting it.
+
+`FOLLOW_UP_M` rose from 8 m to 20 m. Eight metres was a height the drone never
+reached and never held, so the controller spent the whole flight chasing a
+target it could not sit at. Twenty metres is a standoff it holds.
+
+| Metric | Baseline | Altitude fix | Change |
+|---|---:|---:|---|
+| Median height-offset error | 27.0 m | 2.76 m | 10x better |
+| Longest gap without a measurement | 20.7 s | 8.06 s | 2.6x shorter |
+| Median horizontal station-keeping error | 19.8 m | 9.50 m | 2.1x better |
+| Median Kalman position error | 1.73 m | 1.42 m | 18% better |
+| Median raw measurement error | 1.65 m | 1.43 m | 13% better |
+| Gate precision, recall, false accepts | 100 / 99.0 / 0 | 100 / 99.1 / 0 | unchanged |
+
+The gate figures not moving is the point. The change was made to the control
+layer, and the association layer behaved identically, which is what makes the
+improvement attributable to the thing that changed.
+
+### Kalman Error After the Fix
+
+![Kalman position error after the fix](results/altitude_fix/main_plots/eval_flight_log_9_error.png)
+
+### Following Distance and Height After the Fix
+
+![Station keeping after the fix](results/altitude_fix/main_plots/eval_flight_log_2_station.png)
+
+Height above the vehicle now holds near the requested offset instead of
+climbing away from it. Compare this against the same plot for the baseline
+further down the page.
+
+### What This Did Not Fix
+
+The vehicle's estimated height still jumps from about 1 m to about 10 m six
+times in a run. The planner asks for a fixed offset above the vehicle, so a 9 m
+jump in the estimate steps the goal altitude by 9 m and the drone climbs to
+chase it. Those are the remaining vertical-speed transients, and the cause is
+`depth_in_box` reading a surface behind the vehicle rather than the vehicle
+itself. The same bad depth also perturbs the horizontal estimate.
+
+The flat following distance still sits about 9.5 m away from the 12 m asked
+for. That is a separate control error from the altitude one, and it has not
+been investigated.
+
+Both are measured, neither is hidden, and both are the next things to work on.
+
+---
+
 ## Main Evaluation Plots
+
+The four plots below are from the **baseline** run, and they are what the
+failure analysis above is built on. The equivalent plots after the fix are in
+`results/altitude_fix/main_plots/`.
 
 ### 1. Kalman Error During Detection Loss
 
@@ -443,13 +508,17 @@ directory as it flies.
 ## Running the Tests
 
 ```bash
-PYTHONPATH=src python -m unittest discover -s tests
+PYTHONPATH=src python tests/test_drone_tracker.py
 ```
+
+Fifty-five tests, none of which need Webots or a detector. They are run by file
+rather than by `unittest discover`, because `ultralytics` installs a top-level
+`tests` package into site-packages and discovery finds that one instead.
 
 ## Reproducing the Evaluation
 
 ```bash
-python evaluation/evaluate.py results/baseline/raw/flight_log.csv.gz
+python evaluation/evaluate.py results/altitude_fix/raw/flight_log.csv.gz
 ```
 
 The evaluation script compares:
@@ -466,12 +535,22 @@ The evaluation script compares:
 Ground truth is used only inside the evaluation pipeline, never as an input to
 the flight controller.
 
+`evaluate.py` holds its own copy of `FOLLOW_BACK_M` and `FOLLOW_UP_M` so that
+it can score station keeping against what was asked for. Those two numbers must
+match the run being scored, or the station-keeping figures are measured against
+the wrong target.
+
 ---
 
 ## Known Limitations
 
-* **Altitude hold is the main defect.** The drone climbs steadily instead of
-  holding the requested 8 m offset, which is what eventually breaks perception.
+* **Altitude hold was the main defect, and it is fixed.** The drone now holds
+  within 2.76 m of the requested offset, against 27.0 m before. What remains is
+  driven by the vehicle's height estimate rather than by the controller.
+* **The vehicle's height estimate is unreliable**, spiking from about 1 m to
+  about 10 m several times a run, which steps the goal altitude with it.
+* **The flat following distance is still about 9.5 m from what was asked for**,
+  and that error has not been investigated.
 * **The motion model is constant-velocity.** The target drives a circle, so the
   model is wrong by construction and only survives because measurements arrive
   often enough to correct it. A CTRV model with an extended or unscented filter

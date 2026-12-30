@@ -1,0 +1,18 @@
+{
+  "run": "altitude_fix",
+  "commit": "bae64b6",
+  "duration_s": 93.46,
+  "constants": {
+    "BASE_LIFT": 71.0,
+    "FOLLOW_UP_M": 20.0,
+    "FOLLOW_BACK_M": 12.0,
+    "LIFT_GAIN": 3.0,
+    "LIFT_DAMP": 0.3,
+    "DETECT_CONF": 0.06,
+    "DETECT_IMGSZ": 640,
+    "DETECT_EVERY": 4,
+    "GATE_MIN_PX": 40.0,
+    "JUMP_LIMIT_M": 10.0
+  },
+  "headline": "Worst gap 8.06 s, detection rate 68.8%, median Kalman error 1.42 m"
+}
