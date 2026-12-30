@@ -1,98 +1,37 @@
-"""Turn flight logs into nine plots and one table.
+"""
+Drone Tracking Evaluation
 
-WHAT THIS IS FOR
-    The controller cannot mark its own homework. It can say a measure
-    was accepted and an estimate was made, and those numbers look
-    identical whether the box was round the car or round a house. Only
-    the truth from the simulator settles it, and the truth must never
-    reach the controller.
-
-    So: the Supervisor writes the car's real position into the LOG only.
-    Nothing in drone_tracker.py reads it. That separation is the whole
-    reason these numbers mean anything, and it is worth saying out loud
-    in any write up.
-
-WHAT IT DRAWS
-    1  true position against measured against Kalman estimate
-    2  follow distance and height error against what was asked for
-    3  how far off centre the box sat, and when the detector fired
-    4  detector time and how fast the simulation actually ran
-    5  what the detector scored on the car against what it scored on
-       everything else, which is how DETECT_CONF gets chosen
-    6  how often the car was found, bucketed by viewing angle
-    7  one stretch frame by frame: angle, boxes offered, boxes accepted,
-       and the state, so the ORDER of a failure can be read off
-    8  confidence against viewing angle, which sags before 6 falls over
-    9  how far the estimate was from the truth, against time, with the
-       accepted measures marked and the final gap shaded
-    plus a summary table across every log given, for comparing runs.
-
-WHY THE VIEWING ANGLE KEEPS APPEARING
-    A car photographed from the side is what COCO was trained on. A car
-    seen from straight above is a roof, and the detector has almost
-    never met one. So the angle between the drone and the car predicts
-    detection better than range does, and plots 6, 7 and 8 exist to
-    show that rather than assert it.
-
-HOW TO RUN
-    python evaluate.py flight_log.csv
-    python evaluate.py baseline.csv yolo.csv windy.csv
-
-    One set of plots per log, named after it. One table across all of
-    them, printed and written to eval_summary.csv.
-
-CHOOSING DETECT_CONF
-    Plot 5 only means something if the log was NOT censored. A run made
-    with DETECT_CONF at 0.25 never records anything below 0.25, so the
-    histogram of junk is missing exactly the part you need to see. Make
-    one run with DETECT_CONF = 0.01, plot it, then set the threshold
-    from where the two humps stop overlapping.
-
-WHAT THE LOG MUST CONTAIN
-    The columns are listed in WANTED below. Anything missing is filled
-    with nan and the plot that needed it says so rather than lying. The
-    header written by Telemetry.save has to match these names.
+Turns flight logs into nine plots each and one summary table. The true car
+position comes from the simulator and is never seen by the controller.
 """
 import os
 import sys
 
+import matplotlib
+import matplotlib.pyplot as plt
 import numpy as np
 
-try:
-    import matplotlib
-    matplotlib.use("Agg")          # write files, do not open windows
-    import matplotlib.pyplot as plt
-except ImportError:
-    print("matplotlib is not installed for this python:")
-    print("   ", sys.executable)
-    print(f'    uv pip install --python "{sys.executable}" matplotlib')
-    raise SystemExit(1)
+matplotlib.use("Agg")  # save plots without opening windows
 
-# CONSTANT: what the drone was asked to do, so the plots can draw the
-# line it was aiming at rather than leaving the reader to guess.
+# Requested position relative to the car [m]
 FOLLOW_BACK_M = 12.0
 FOLLOW_UP_M = 8.0
-# CONSTANT: the picture size, for turning a box centre into an offset
-# from the middle of the frame.
+# Camera image size [px]
 FRAME_W, FRAME_H = 400, 240
-# CONSTANT: State enum values, in the order auto() hands them out.
+# Mission states, numbered as in drone_tracker.py
 STATE_NAMES = {1: "STARTING", 2: "FOLLOWING", 3: "GUESSING",
                4: "SEARCHING", 5: "GOING_HOME"}
-LOST_STATES = (3, 4)        # shaded on the plots as "not seeing it"
-# CONSTANT: thresholds tried when suggesting a value for DETECT_CONF.
+LOST_STATES = (3, 4)        # shaded on the plots
+# Thresholds tried when suggesting DETECT_CONF
 TRY_CONF = np.arange(0.02, 0.96, 0.01)
-# CONSTANT: how the viewing angle is bucketed. Ten degree steps, because
-# the interesting question is not the exact angle but roughly where the
-# detector stops recognising a car, and that boundary is soft.
+# Viewing angle bins [degrees]
 ANGLE_BINS = np.arange(0.0, 95.0, 10.0)
-# CONSTANT: the stretch drawn frame by frame, in seconds. Set this to
-# whatever window a loss happened in.
+# Time window shown in plot 7 [s]
 WINDOW_FROM, WINDOW_TO = 55.0, 70.0
-# CONSTANT: the smallest error the log plot will show. A log axis has no
-# room for zero, and an error under this is beyond what the measurement
-# itself can resolve, so drawing it more precisely would be a fiction.
+# Smallest error shown, since a log axis cannot show zero [m]
 FLOOR_M = 0.05
 
+# Columns read from the flight log
 WANTED = ("time_s", "state", "saw_it", "took", "conf", "detect_ms", "wall_s",
           "me_x_m", "me_y_m", "me_z_m",
           "thing_x_m", "thing_y_m", "thing_z_m", "doubt_m",
@@ -102,10 +41,13 @@ WANTED = ("time_s", "state", "saw_it", "took", "conf", "detect_ms", "wall_s",
 
 
 def load(path):
-    """Read a log, and give back nan columns for anything not in it.
-    Filling with nan rather than refusing means an old log still draws
-    the plots it has the data for, and the rest say what is missing
-    instead of quietly drawing a flat line at zero.
+    """Load a flight log, filling any missing column with nan.
+
+    Args:
+        path: flight log, .csv or .csv.gz
+
+    Returns:
+        dict of column arrays, plus the missing and empty column names
     """
     rows = np.genfromtxt(path, delimiter=",", names=True)
     have = set(rows.dtype.names or ())
@@ -114,8 +56,7 @@ def load(path):
         out[name] = (np.asarray(rows[name], dtype=float) if name in have
                      else np.full(len(rows), np.nan))
     out["_missing"] = [n for n in WANTED if n not in have]
-    # A column that is present but entirely nan is worse than a missing
-    # one, because nothing warns and the plot just comes out blank.
+    # Columns that exist but hold no data
     out["_empty"] = [n for n in WANTED
                      if n in have and not np.isfinite(out[n]).any()]
     out["_name"] = os.path.splitext(os.path.basename(path))[0]
@@ -124,10 +65,7 @@ def load(path):
 
 
 def _spans(time_s, flag):
-    """Start and end times of every run of True in flag.
-    Used for shading the stretches where the thing was not being seen,
-    which is far easier to read than a line jumping between levels.
-    """
+    """Return the (start, end) times of each run of True in flag."""
     spans, start = [], None
     for i, on in enumerate(flag):
         if on and start is None:
@@ -147,20 +85,13 @@ def _shade_lost(ax, d):
 
 
 def plot_positions(d, out):
-    """1. Truth against the raw measure against the filter's estimate.
-    Three rows and not one, because a single distance hides WHICH axis
-    went wrong, and every failure this system had was in z.
-    """
+    """Plot 1: true, measured and estimated position on each axis."""
     fig, axes = plt.subplots(3, 1, figsize=(11, 8), sharex=True)
     for ax, axis in zip(axes, "xyz"):
         _shade_lost(ax, d)
-        # Truth is drawn first and thickest, so the other two are read as
-        # departures from it rather than as three equal opinions.
         ax.plot(d["time_s"], d[f"true_{axis}_m"], lw=2.2, color="tab:orange",
                 label="true")
-        # Measurements are dots, not a line. They arrive one every fourth
-        # step and each one is a separate noisy opinion, so joining them
-        # up would draw a smoothness that is not there.
+        # Dots, because the detector runs only every fourth step
         ax.plot(d["time_s"], d[f"raw_{axis}_m"], ".", ms=3.0,
                 color="tab:green", label="measured (sensor)")
         ax.plot(d["time_s"], d[f"thing_{axis}_m"], lw=1.3, color="tab:blue",
@@ -177,10 +108,7 @@ def plot_positions(d, out):
 
 
 def plot_station(d, out):
-    """2. Follow distance and height, against what was asked for.
-    This is the mission, stated as two numbers. Everything else in the
-    system exists to hold these two lines on their dashes.
-    """
+    """Plot 2: follow distance and height against the requested values."""
     flat = np.hypot(d["me_x_m"] - d["true_x_m"], d["me_y_m"] - d["true_y_m"])
     high = d["me_z_m"] - d["true_z_m"]
     fig, axes = plt.subplots(2, 1, figsize=(11, 6), sharex=True)
@@ -206,12 +134,7 @@ def plot_station(d, out):
 
 
 def plot_centring(d, out):
-    """3. How far off centre the box sat, and when the detector fired.
-    A box near the edge is about to leave the picture, so this is the
-    early warning that a loss is coming. Split into sideways and up and
-    down, because they have different causes: sideways is the nose not
-    keeping up, up and down is the gimbal.
-    """
+    """Plot 3: car offset from the image centre, and detection times."""
     fig, axes = plt.subplots(3, 1, figsize=(11, 8), sharex=True,
                              gridspec_kw={"height_ratios": [3, 3, 1]})
     for ax, key, half, what in ((axes[0], "centre_u_px", FRAME_W / 2.0,
@@ -243,11 +166,7 @@ def plot_centring(d, out):
 
 
 def plot_cost(d, out):
-    """4. What the detector cost, and whether the simulation kept up.
-    Real time factor is simulated seconds per wall clock second. Under
-    one means the controller is the bottleneck, which changes what the
-    other plots mean, so it belongs beside them and not in a footnote.
-    """
+    """Plot 4: detector time and simulation speed against real time."""
     ran = np.isfinite(d["detect_ms"]) & (d["detect_ms"] > 0)
     fig, axes = plt.subplots(1, 2, figsize=(11, 4))
     if ran.any():
@@ -263,7 +182,7 @@ def plot_cost(d, out):
     axes[0].grid(alpha=0.3)
     good = np.isfinite(d["wall_s"])
     if good.sum() > 20:
-        # Rolling, because a single ratio hides the stalls.
+        # Rolling rate, so short stalls stay visible
         win = max(10, good.sum() // 60)
         sim = d["time_s"][good]
         wall = d["wall_s"][good]
@@ -285,13 +204,15 @@ def plot_cost(d, out):
 
 
 def pick_conf(conf, on_car):
-    """Suggest a DETECT_CONF from what the run actually produced.
-    Two answers, because they answer different questions. The first is
-    the threshold that best separates the two, by Youden's J, which is
-    simply how much more of the car is kept than of the junk. The second
-    is the lowest threshold that lets no junk through at all, which is
-    what matters here because ONE false positive can capture the filter
-    and never give it back.
+    """Suggest a DETECT_CONF value from the recorded detections.
+
+    Args:
+        conf: detector confidence of each box
+        on_car: 1 if the box is on the true car, else 0
+
+    Returns:
+        dict with best_j (best split by Youden's J) and no_junk (lowest
+        threshold that rejects every false box), or None if a class is empty
     """
     good = conf[on_car > 0.5]
     bad = conf[on_car <= 0.5]
@@ -308,13 +229,9 @@ def pick_conf(conf, on_car):
 
 
 def load_detections(path):
-    """Read detections.csv, one row per box the detector offered.
-    This is the file that makes a threshold choosable. The flight log
-    only records the box that SURVIVED the gate, so its confidences are
-    the scores of things already judged to be the car. Reading a
-    threshold off that would be choosing a filter using data the filter
-    had already filtered, and the junk hump would be empty by
-    construction rather than by merit.
+    """Load detections.csv, which has one row per box before gating.
+
+    Returns None if the file is missing or empty.
     """
     if not os.path.exists(path):
         return None
@@ -326,18 +243,12 @@ def load_detections(path):
 
 
 def gate_scores(det):
-    """How well the gate told the car from everything else.
-    precision       when it accepted a box, how often was it the car
-    recall          of the genuine car boxes offered, how many it kept
-    false accept    of the wrong boxes offered, how many got through
-    Three numbers and not one, because they fail in opposite ways and
-    only together say whether the gate is worth having. High precision
-    with low recall means it is throwing the car away to stay safe, and
-    the filter starves. High recall with a high false acceptance rate
-    means it is keeping everything and deciding nothing, and one house
-    eventually captures the track.
-    All three need on_car, which comes from the truth, so they are
-    evaluation only and the controller never sees them.
+    """Score the gate against the true car position.
+
+    Returns:
+        precision: accepted boxes that were on the car [%]
+        recall: boxes on the car that were accepted [%]
+        false accept: wrong boxes that were accepted [%]
     """
     if det is None:
         return None
@@ -357,13 +268,9 @@ def gate_scores(det):
 
 
 def plot_conf(det, name, out):
-    """5. What the detector scored on the car, against everything else.
-    A single number for a threshold is an argument. Two histograms that
-    do not overlap is an answer.
-    Only honest if the run was made with DETECT_CONF near zero. With it
-    set higher, everything below it was thrown away before it could be
-    written down, and the junk hump is missing exactly the part that
-    decides where the line should go.
+    """Plot 5: confidence of true and false boxes, to choose DETECT_CONF.
+
+    Record the log with DETECT_CONF near zero, or low scores will be missing.
     """
     fig, axes = plt.subplots(1, 2, figsize=(11, 4.5))
     if det is None:
@@ -399,8 +306,7 @@ def plot_conf(det, name, out):
                  label="not the car")
     axes[1].plot(t[on > 0.5], conf[on > 0.5], ".", ms=3, color="tab:green",
                  label="the car")
-    # Rings on the ones the gate kept, so it is visible whether the gate
-    # is already doing the job a threshold would be asked to do.
+    # Ring the boxes that the gate accepted
     axes[1].plot(t[chosen], conf[chosen], "o", ms=6, mfc="none",
                  mec="0.2", mew=0.7, label="gate kept it")
     if said:
@@ -418,11 +324,9 @@ def plot_conf(det, name, out):
 
 
 def view_angle(d):
-    """How far below horizontal the true car sits, in degrees.
-    Zero is straight ahead, ninety is straight down. This is the number
-    the detector actually cares about: a car photographed from the side
-    is what COCO was trained on, and a roof is not.
-    Worked out from the truth, so evaluation only.
+    """Return the angle of the true car below horizontal [degrees].
+
+    0 is straight ahead and 90 is straight down.
     """
     flat = np.hypot(d["me_x_m"] - d["true_x_m"], d["me_y_m"] - d["true_y_m"])
     high = d["me_z_m"] - d["true_z_m"]
@@ -430,12 +334,7 @@ def view_angle(d):
 
 
 def angle_at(d, times):
-    """The viewing angle at each of the given times.
-    detections.csv holds one row per box and the flight log one row per
-    step, so the two have to be joined on time before an angle can be
-    put against a confidence. Interpolating is safe here because the
-    angle changes slowly next to the step rate.
-    """
+    """Interpolate the viewing angle [degrees] at the given times [s]."""
     ang = view_angle(d)
     good = np.isfinite(ang) & np.isfinite(d["time_s"])
     if not good.any():
@@ -444,12 +343,9 @@ def angle_at(d, times):
 
 
 def plot_recall_by_angle(d, det, out):
-    """6. Did the detector stop working as the view went overhead?
-    The denominator is every step the detector RAN, not every step the
-    car was visible, because visibility is not logged. So this is not
-    recall in the strict sense: a step where the car was genuinely out
-    of frame counts as a miss. It still answers the question that
-    matters, which is whether success falls away with angle.
+    """Plot 6: share of detector steps that found the car, by angle.
+
+    Not strict recall, because steps with the car out of frame count as misses.
     """
     fig, ax = plt.subplots(figsize=(8, 4.5))
     ran = np.isfinite(d["detect_ms"]) & (d["detect_ms"] > 0)
@@ -459,7 +355,7 @@ def plot_recall_by_angle(d, det, out):
         fig.savefig(out, dpi=130)
         plt.close(fig)
         return
-    # Which steps offered at least one box that was really on the car.
+    # Detector steps with at least one box on the car
     hit_times = set(np.round(det["time_s"][det["on_car"] > 0.5], 4).tolist())
     t_ran = np.round(d["time_s"][ran], 4)
     found = np.array([t in hit_times for t in t_ran])
@@ -467,7 +363,7 @@ def plot_recall_by_angle(d, det, out):
     middles, rates, counts = [], [], []
     for lo, hi in zip(ANGLE_BINS[:-1], ANGLE_BINS[1:]):
         inside = np.isfinite(ang) & (ang >= lo) & (ang < hi)
-        if inside.sum() < 5:        # too few to mean anything
+        if inside.sum() < 5:        # too few samples
             continue
         middles.append((lo + hi) / 2.0)
         rates.append(100.0 * found[inside].mean())
@@ -487,19 +383,13 @@ def plot_recall_by_angle(d, det, out):
 
 
 def plot_window(d, det, out):
-    """7. One stretch, frame by frame, with everything on one axis.
-    A summary says a run failed. This says WHEN, and in what order: the
-    angle steepening, then the car stopping being offered, then the gate
-    having nothing to accept, then the state falling through GUESSING to
-    SEARCHING. The order is the argument.
-    """
+    """Plot 7: angle, detections and state between WINDOW_FROM and WINDOW_TO."""
     keep = (d["time_s"] >= WINDOW_FROM) & (d["time_s"] <= WINDOW_TO)
     fig, axes = plt.subplots(3, 1, figsize=(11, 7), sharex=True,
                              gridspec_kw={"height_ratios": [3, 1, 1]})
     ang = view_angle(d)
     axes[0].plot(d["time_s"][keep], ang[keep], color="tab:blue")
-    # The band where the detector was trained, and the band where a car
-    # is a roof. Drawn rather than described.
+    # Green: side view, like the training images. Red: near overhead
     axes[0].axhspan(0, 45, color="tab:green", alpha=0.10)
     axes[0].axhspan(60, 90, color="tab:red", alpha=0.10)
     axes[0].axhline(45, ls="--", color="0.4", lw=0.9)
@@ -534,12 +424,7 @@ def plot_window(d, det, out):
 
 
 def plot_conf_by_angle(d, det, out):
-    """8. Does confidence fall as the view goes overhead?
-    Plot 6 asks whether the detector found the car at all. This asks how
-    sure it was when it did, which is the softer and earlier signal: the
-    scores sag well before the detections stop, so this is where a
-    threshold set too high starts costing you.
-    """
+    """Plot 8: detector confidence against viewing angle."""
     fig, ax = plt.subplots(figsize=(8, 4.5))
     if det is None:
         ax.text(0.5, 0.5, "needs detections.csv", ha="center")
@@ -555,8 +440,7 @@ def plot_conf_by_angle(d, det, out):
             label="not the car")
     ax.plot(ang[on], det["conf"][on], ".", ms=3, color="tab:green",
             label="the car")
-    # A median through the car scores, so the trend is readable through
-    # the scatter rather than argued about.
+    # Median confidence on the car in each angle bin
     middles, mids = [], []
     for lo, hi in zip(ANGLE_BINS[:-1], ANGLE_BINS[1:]):
         inside = on & (ang >= lo) & (ang < hi)
@@ -579,37 +463,23 @@ def plot_conf_by_angle(d, det, out):
 
 
 def plot_error(d, out):
-    """9. How wrong the estimate was, and when it went wrong.
-    One line, because this is the claim the whole system rests on: the
-    filter is accurate while it is being fed, and only wanders once it
-    is not. Anything else is an excuse.
-    The accepted measures are marked underneath and the final stretch
-    without any is shaded, so the two halves of that sentence can be
-    read off rather than argued. The number annotated at each end of the
-    shading is what coasting cost, in metres, which is also the case for
-    or against a turn rate model.
-    """
+    """Plot 9: position error over time, with the final gap shaded."""
     err = np.linalg.norm(
         np.column_stack([d[f"thing_{a}_m"] - d[f"true_{a}_m"] for a in "xyz"]),
         axis=1)
     took = d["took"] > 0
     fig, ax = plt.subplots(figsize=(11, 4.5))
-    # Log scale, because the interesting range runs from a few tens of
-    # centimetres while tracking to tens of metres while lost. On a
-    # linear axis the working part of the run is a flat line on the
-    # floor and the only thing visible is the failure.
+    # Log scale shows both the tracking error and the final loss
     ax.plot(d["time_s"], np.maximum(err, FLOOR_M), color="tab:blue", lw=1.3,
             label="|Kalman estimate - true|")
     ax.set_yscale("log")
     ax.set_ylim(bottom=FLOOR_M)
-    # Accepted measures live along the bottom of the axis, placed in
-    # axes fraction so they sit just inside it whatever the log limits
-    # turn out to be. Zero has no home on a log scale.
+    # Mark accepted measurements along the bottom of the plot
     on_axis = ax.get_xaxis_transform()
     ax.plot(d["time_s"][took], np.full(took.sum(), 0.03), "|", ms=14, mew=1.4,
             color="tab:green", transform=on_axis, clip_on=False,
             label="measure accepted")
-    # The last stretch with nothing accepted, shaded to the end.
+    # Shade the final stretch with no accepted measurement
     if took.any():
         last = int(np.flatnonzero(took)[-1])
         began, ended = d["time_s"][last], d["time_s"][-1]
@@ -639,11 +509,7 @@ def plot_error(d, out):
 
 
 def summarise(d, det=None):
-    """One row of the table. Medians and 95th, not means.
-    A mean over a run that ends in a crash says almost nothing. The 95th
-    is the number that decides whether the thing is usable, because it
-    is the bad moments that lose the car.
-    """
+    """Return one summary row for a run, using medians and 95th percentiles."""
     est_err = np.linalg.norm(
         np.column_stack([d[f"thing_{a}_m"] - d[f"true_{a}_m"] for a in "xyz"]),
         axis=1)
@@ -659,8 +525,7 @@ def summarise(d, det=None):
     on = d["on_car"]
     labelled = np.isfinite(on) & fired
 
-    # Longest stretch with no accepted measure, in seconds. This is the
-    # number that says whether an occlusion was survived or not.
+    # Longest time without an accepted measurement [s]
     worst = 0.0
     if len(d["time_s"]) > 1:
         for a, b in _spans(d["time_s"], ~took):
@@ -687,9 +552,7 @@ def summarise(d, det=None):
         "detect ms p50": q(d["detect_ms"][ran], 50),
         "worst gap s": worst,
     }
-    # The three gate scores always appear, as nan when there is no
-    # detections file, so every run in the table has the same columns
-    # and they can be read down as well as across.
+    # Use nan when there is no detections file, to keep columns the same
     row.update(gate_scores(det) or
                {"gate prec %": float("nan"), "gate recall %": float("nan"),
                 "false accept %": float("nan")})
@@ -733,9 +596,7 @@ def main():
         plot_station(d, f"{stem}_2_station.png")
         plot_centring(d, f"{stem}_3_centring.png")
         plot_cost(d, f"{stem}_4_cost.png")
-        # Every box offered, not just the one that survived the gate.
-        # Looked for beside the log first, so the script works from any
-        # folder, then in the current folder.
+        # Look beside the log first, then in the current folder
         beside = os.path.dirname(path)
         det = (load_detections(os.path.join(beside,
                                             f"{d['_name']}_detections.csv"))
